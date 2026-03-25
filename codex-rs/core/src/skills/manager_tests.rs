@@ -9,12 +9,45 @@ use pretty_assertions::assert_eq;
 use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
+use wiremock::Mock;
+use wiremock::MockServer;
+use wiremock::ResponseTemplate;
+use wiremock::matchers::method;
+use wiremock::matchers::path;
 
 fn write_user_skill(codex_home: &TempDir, dir: &str, name: &str, description: &str) {
     let skill_dir = codex_home.path().join("skills").join(dir);
     fs::create_dir_all(&skill_dir).unwrap();
     let content = format!("---\nname: {name}\ndescription: {description}\n---\n\n# Body\n");
     fs::write(skill_dir.join("SKILL.md"), content).unwrap();
+}
+
+fn write_skill_component_manifest(codex_home: &TempDir, dir: &str, name: &str, version: &str) {
+    let path = codex_home
+        .path()
+        .join("skills")
+        .join(dir)
+        .join("agents/component-manifest.json");
+    fs::create_dir_all(path.parent().expect("parent")).unwrap();
+    fs::write(
+        path,
+        format!(
+            r#"{{
+  "subject": {{
+    "type": "component",
+    "namespace": "examples",
+    "name": "{name}",
+    "version": "{version}"
+  }},
+  "component": {{
+    "namespace": "examples",
+    "name": "{name}",
+    "version": "{version}"
+  }}
+}}"#
+        ),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -261,6 +294,55 @@ async fn skills_for_cwd_with_extra_roots_only_refreshes_on_force_reload() {
             .iter()
             .all(|skill| skill.name != "extra-skill-a")
     );
+}
+
+#[tokio::test]
+async fn skills_for_config_filters_failed_managed_skills() {
+    let codex_home = tempfile::tempdir().expect("tempdir");
+    let cwd = tempfile::tempdir().expect("tempdir");
+    let server = MockServer::start().await;
+
+    fs::write(
+        codex_home.path().join(crate::config::CONFIG_TOML_FILE),
+        format!(
+            "[agent_trust]\nenabled = true\nregistry_url = \"{}\"\n",
+            server.uri()
+        ),
+    )
+    .expect("write config");
+    write_user_skill(&codex_home, "trusted", "trusted-skill", "managed");
+    write_skill_component_manifest(&codex_home, "trusted", "trusted-skill", "1.0.0");
+
+    Mock::given(method("GET"))
+        .and(path("/verify/examples/trusted-skill/1.0.0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "found": true,
+            "verification": {
+                "decision": "deny",
+                "checks": [{ "code": "policy", "status": "failed" }]
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let config = ConfigBuilder::default()
+        .codex_home(codex_home.path().to_path_buf())
+        .harness_overrides(ConfigOverrides {
+            cwd: Some(cwd.path().to_path_buf()),
+            ..Default::default()
+        })
+        .build()
+        .await
+        .expect("config should load");
+    let plugins_manager = Arc::new(PluginsManager::new(codex_home.path().to_path_buf()));
+    let skills_manager = SkillsManager::new(codex_home.path().to_path_buf(), plugins_manager, true);
+
+    let outcome = skills_manager.skills_for_config(&config);
+    assert!(outcome.skills.iter().all(|skill| skill.name != "trusted-skill"));
+    assert!(outcome
+        .errors
+        .iter()
+        .any(|error| error.message.contains("agent trust verification failed")));
 }
 
 #[test]

@@ -204,6 +204,7 @@ async fn run_code_mode_turn_with_rmcp(
                     enabled_tools: None,
                     disabled_tools: None,
                     scopes: None,
+                    agent_trust: None,
                     oauth_resource: None,
                 },
             );

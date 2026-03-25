@@ -5621,7 +5621,14 @@ impl CodexMessageProcessor {
                 .install_plugin_with_remote_sync(&config, auth.as_ref(), request)
                 .await
         } else {
-            plugins_manager.install_plugin(request).await
+            let config = match self.load_latest_config(config_cwd.clone()).await {
+                Ok(config) => config,
+                Err(err) => {
+                    self.outgoing.send_error(request_id, err).await;
+                    return;
+                }
+            };
+            plugins_manager.install_plugin(&config, request).await
         };
 
         match install_result {
@@ -5743,6 +5750,13 @@ impl CodexMessageProcessor {
                         self.send_internal_error(
                             request_id,
                             format!("failed to install plugin: {err}"),
+                        )
+                        .await;
+                    }
+                    CorePluginInstallError::AgentTrust(err) => {
+                        self.send_internal_error(
+                            request_id,
+                            format!("agent trust verification failed: {err}"),
                         )
                         .await;
                     }

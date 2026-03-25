@@ -2888,6 +2888,7 @@ mod tests {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         };
         let mut servers = config.mcp_servers.get().clone();
@@ -2912,6 +2913,7 @@ mod tests {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         };
         servers.insert("http".to_string(), http_config);

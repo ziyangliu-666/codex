@@ -427,6 +427,7 @@ fn mcp_dependency_to_server_config(
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         });
     }
@@ -452,6 +453,7 @@ fn mcp_dependency_to_server_config(
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         });
     }

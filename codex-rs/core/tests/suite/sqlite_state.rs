@@ -373,6 +373,7 @@ async fn mcp_call_marks_thread_memory_mode_polluted_when_configured() -> Result<
                 enabled_tools: None,
                 disabled_tools: None,
                 scopes: None,
+                agent_trust: None,
                 oauth_resource: None,
             },
         );

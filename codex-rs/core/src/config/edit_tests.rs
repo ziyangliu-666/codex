@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::types::ManagedComponentConfig;
 use crate::config::types::McpServerTransportConfig;
 use codex_protocol::openai_models::ReasoningEffort;
 use pretty_assertions::assert_eq;
@@ -560,6 +561,7 @@ fn blocking_replace_mcp_servers_round_trips() {
             enabled_tools: Some(vec!["one".to_string(), "two".to_string()]),
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     );
@@ -585,6 +587,7 @@ fn blocking_replace_mcp_servers_round_trips() {
             enabled_tools: None,
             disabled_tools: Some(vec!["forbidden".to_string()]),
             scopes: None,
+            agent_trust: None,
             oauth_resource: Some("https://resource.example.com".to_string()),
         },
     );
@@ -623,6 +626,52 @@ B = \"2\"
 }
 
 #[test]
+fn blocking_replace_mcp_servers_writes_agent_trust_manifest() {
+    let tmp = tempdir().expect("tmpdir");
+    let codex_home = tmp.path();
+
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "trusted".to_string(),
+        McpServerConfig {
+            transport: McpServerTransportConfig::Stdio {
+                command: "cmd".to_string(),
+                args: Vec::new(),
+                env: None,
+                env_vars: Vec::new(),
+                cwd: None,
+            },
+            enabled: true,
+            required: false,
+            disabled_reason: None,
+            startup_timeout_sec: None,
+            tool_timeout_sec: None,
+            enabled_tools: None,
+            disabled_tools: None,
+            scopes: None,
+            agent_trust: Some(ManagedComponentConfig {
+                manifest_path: std::path::PathBuf::from("/tmp/component-manifest.json")
+                    .try_into()
+                    .expect("absolute path"),
+            }),
+            oauth_resource: None,
+        },
+    );
+
+    apply_blocking(codex_home, None, &[ConfigEdit::ReplaceMcpServers(servers)]).expect("persist");
+
+    let raw = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
+    let expected = "\
+[mcp_servers.trusted]
+command = \"cmd\"
+
+[mcp_servers.trusted.agent_trust]
+manifest_path = \"/tmp/component-manifest.json\"
+";
+    assert_eq!(raw, expected);
+}
+
+#[test]
 fn blocking_replace_mcp_servers_preserves_inline_comments() {
     let tmp = tempdir().expect("tmpdir");
     let codex_home = tmp.path();
@@ -654,6 +703,7 @@ foo = { command = "cmd" }
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     );
@@ -699,6 +749,7 @@ foo = { command = "cmd" } # keep me
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     );
@@ -743,6 +794,7 @@ foo = { command = "cmd", args = ["--flag"] } # keep me
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     );
@@ -788,6 +840,7 @@ foo = { command = "cmd" }
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     );

@@ -6,6 +6,11 @@ use codex_core::config::types::McpServerTransportConfig;
 use predicates::str::contains;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
+use wiremock::Mock;
+use wiremock::MockServer;
+use wiremock::ResponseTemplate;
+use wiremock::matchers::method;
+use wiremock::matchers::path;
 
 fn codex_command(codex_home: &Path) -> Result<assert_cmd::Command> {
     let mut cmd = assert_cmd::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
@@ -197,6 +202,69 @@ async fn add_streamable_http_rejects_removed_flag() -> Result<()> {
     let servers = load_global_mcp_servers(codex_home.path()).await?;
     assert!(servers.is_empty());
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn add_with_agent_trust_manifest_verifies_before_persisting() -> Result<()> {
+    let codex_home = TempDir::new()?;
+    let server = MockServer::start().await;
+    let manifest_path = codex_home.path().join("component-manifest.json");
+    std::fs::write(
+        &manifest_path,
+        r#"{
+  "subject": {
+    "type": "component",
+    "namespace": "examples",
+    "name": "docs",
+    "version": "1.0.0"
+  },
+  "component": {
+    "namespace": "examples",
+    "name": "docs",
+    "version": "1.0.0"
+  }
+}"#,
+    )?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        format!(
+            "[agent_trust]\nenabled = true\nregistry_url = \"{}\"\n",
+            server.uri()
+        ),
+    )?;
+    Mock::given(method("GET"))
+        .and(path("/verify/examples/docs/1.0.0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "found": true,
+            "verification": {
+                "decision": "allow",
+                "checks": []
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let mut add_cmd = codex_command(codex_home.path())?;
+    add_cmd
+        .args([
+            "mcp",
+            "add",
+            "docs",
+            "--agent-trust-manifest",
+            manifest_path.to_str().expect("utf8 path"),
+            "--",
+            "echo",
+            "hello",
+        ])
+        .assert()
+        .success();
+
+    let servers = load_global_mcp_servers(codex_home.path()).await?;
+    assert!(servers
+        .get("docs")
+        .and_then(|server| server.agent_trust.as_ref())
+        .is_some());
     Ok(())
 }
 

@@ -10,8 +10,11 @@ use codex_core::config::Config;
 use codex_core::config::edit::ConfigEditsBuilder;
 use codex_core::config::find_codex_home;
 use codex_core::config::load_global_mcp_servers;
+use codex_core::config::types::ManagedComponentConfig;
 use codex_core::config::types::McpServerConfig;
 use codex_core::config::types::McpServerTransportConfig;
+use codex_core::agent_trust::AgentTrustStatus;
+use codex_core::agent_trust::mcp_server_status;
 use codex_core::mcp::McpManager;
 use codex_core::mcp::auth::McpOAuthLoginSupport;
 use codex_core::mcp::auth::ResolvedMcpOAuthScopes;
@@ -75,6 +78,10 @@ pub struct GetArgs {
 pub struct AddArgs {
     /// Name for the MCP server configuration.
     pub name: String,
+
+    /// Path to the local component manifest used for agent-trust verification.
+    #[arg(long = "agent-trust-manifest", value_name = "PATH")]
+    pub agent_trust_manifest: Option<std::path::PathBuf>,
 
     #[command(flatten)]
     pub transport_args: AddMcpTransportArgs,
@@ -246,6 +253,7 @@ async fn run_add(config_overrides: &CliConfigOverrides, add_args: AddArgs) -> Re
 
     let AddArgs {
         name,
+        agent_trust_manifest,
         transport_args,
     } = add_args;
 
@@ -295,6 +303,24 @@ async fn run_add(config_overrides: &CliConfigOverrides, add_args: AddArgs) -> Re
         AddMcpTransportArgs { .. } => bail!("exactly one of --command or --url must be provided"),
     };
 
+    let agent_trust = match agent_trust_manifest {
+        Some(path) => {
+            let manifest_path = if path.is_absolute() {
+                path
+            } else {
+                std::env::current_dir()
+                    .context("failed to resolve current working directory")?
+                    .join(path)
+            };
+            Some(ManagedComponentConfig {
+                manifest_path: manifest_path
+                    .try_into()
+                    .context("agent trust manifest path must resolve to an absolute path")?,
+            })
+        }
+        None => None,
+    };
+
     let new_entry = McpServerConfig {
         transport: transport.clone(),
         enabled: true,
@@ -305,8 +331,20 @@ async fn run_add(config_overrides: &CliConfigOverrides, add_args: AddArgs) -> Re
         enabled_tools: None,
         disabled_tools: None,
         scopes: None,
+        agent_trust,
         oauth_resource: None,
     };
+
+    if config.agent_trust.enabled
+        && let Some(managed) = new_entry.agent_trust.as_ref()
+        && let AgentTrustStatus::Failed(message) =
+            codex_core::agent_trust::verify_managed_component_blocking(
+                &config.agent_trust,
+                managed,
+            )
+    {
+        bail!("agent trust verification failed: {message}");
+    }
 
     servers.insert(name.clone(), new_entry);
 
@@ -482,6 +520,7 @@ async fn run_list(config_overrides: &CliConfigOverrides, list_args: ListArgs) ->
         let json_entries: Vec<_> = entries
             .into_iter()
             .map(|(name, cfg)| {
+                let trust_status = mcp_server_status(&config, cfg);
                 let auth_status = auth_statuses
                     .get(name.as_str())
                     .map(|entry| entry.auth_status)
@@ -528,6 +567,8 @@ async fn run_list(config_overrides: &CliConfigOverrides, list_args: ListArgs) ->
                     "tool_timeout_sec": cfg
                         .tool_timeout_sec
                         .map(|timeout| timeout.as_secs_f64()),
+                    "agent_trust_status": trust_status.kind(),
+                    "agent_trust_message": trust_status.message(),
                     "auth_status": auth_status,
                 })
             })
@@ -565,7 +606,7 @@ async fn run_list(config_overrides: &CliConfigOverrides, list_args: ListArgs) ->
                     .map(|path| path.display().to_string())
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| "-".to_string());
-                let status = format_mcp_status(cfg);
+                let status = format_mcp_status(cfg, mcp_server_status(&config, cfg));
                 let auth_status = auth_statuses
                     .get(name.as_str())
                     .map(|entry| entry.auth_status)
@@ -586,7 +627,7 @@ async fn run_list(config_overrides: &CliConfigOverrides, list_args: ListArgs) ->
                 bearer_token_env_var,
                 ..
             } => {
-                let status = format_mcp_status(cfg);
+                let status = format_mcp_status(cfg, mcp_server_status(&config, cfg));
                 let auth_status = auth_statuses
                     .get(name.as_str())
                     .map(|entry| entry.auth_status)
@@ -727,6 +768,7 @@ async fn run_get(config_overrides: &CliConfigOverrides, get_args: GetArgs) -> Re
     };
 
     if get_args.json {
+        let trust_status = mcp_server_status(&config, server);
         let transport = match &server.transport {
             McpServerTransportConfig::Stdio {
                 command,
@@ -768,6 +810,8 @@ async fn run_get(config_overrides: &CliConfigOverrides, get_args: GetArgs) -> Re
             "tool_timeout_sec": server
                 .tool_timeout_sec
                 .map(|timeout| timeout.as_secs_f64()),
+            "agent_trust_status": trust_status.kind(),
+            "agent_trust_message": trust_status.message(),
         }))?;
         println!("{output}");
         return Ok(());
@@ -868,6 +912,8 @@ async fn run_get(config_overrides: &CliConfigOverrides, get_args: GetArgs) -> Re
     if let Some(timeout) = server.tool_timeout_sec {
         println!("  tool_timeout_sec: {}", timeout.as_secs_f64());
     }
+    let trust_status = mcp_server_status(&config, server);
+    println!("  status: {}", format_mcp_status(server, trust_status));
     println!("  remove: codex mcp remove {}", get_args.name);
 
     Ok(())
@@ -901,12 +947,25 @@ fn validate_server_name(name: &str) -> Result<()> {
     }
 }
 
-fn format_mcp_status(config: &McpServerConfig) -> String {
-    if config.enabled {
+fn format_mcp_status(config: &McpServerConfig, trust_status: AgentTrustStatus) -> String {
+    let mut status = if config.enabled {
         "enabled".to_string()
     } else if let Some(reason) = config.disabled_reason.as_ref() {
         format!("disabled: {reason}")
     } else {
         "disabled".to_string()
+    };
+
+    match trust_status {
+        AgentTrustStatus::Verified => status.push_str(", trust=verified"),
+        AgentTrustStatus::Warning(message) => {
+            status.push_str(&format!(", trust=warned ({message})"));
+        }
+        AgentTrustStatus::Failed(message) => {
+            status.push_str(&format!(", trust=failed ({message})"));
+        }
+        AgentTrustStatus::Unmanaged => {}
     }
+
+    status
 }

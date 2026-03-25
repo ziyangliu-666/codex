@@ -47,6 +47,7 @@ fn collect_missing_respects_canonical_installed_key() {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -96,6 +97,7 @@ fn collect_missing_dedupes_by_canonical_key_but_preserves_original_name() {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);

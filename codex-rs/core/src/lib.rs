@@ -6,6 +6,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod analytics_client;
+pub mod agent_trust;
 pub mod api_bridge;
 mod apply_patch;
 mod apps;

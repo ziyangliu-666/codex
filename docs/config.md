@@ -12,6 +12,11 @@ Codex can connect to MCP servers configured in `~/.codex/config.toml`. See the c
 
 - https://developers.openai.com/codex/config-reference
 
+This branch also adds an optional Agent Trust layer for managed MCP servers, standalone skills, and plugin bundles:
+
+- [Agent Trust integration](./agent-trust.md)
+- [Sample Agent Trust config](./example-config.md)
+
 ## Apps (Connectors)
 
 Use `$` in the composer to insert a ChatGPT connector; the popover lists accessible

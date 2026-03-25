@@ -31,6 +31,25 @@
       },
       "type": "object"
     },
+    "AgentTrustConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "registry_url": {
+          "default": "https://agent-trust-registry.fly.dev",
+          "type": "string"
+        },
+        "request_timeout_sec": {
+          "default": 10.0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
     "AgentsToml": {
       "additionalProperties": {
         "$ref": "#/definitions/AgentRoleToml"
@@ -742,6 +761,18 @@
         }
       ]
     },
+    "ManagedComponentConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "manifest_path": {
+          "$ref": "#/definitions/AbsolutePathBuf"
+        }
+      },
+      "required": [
+        "manifest_path"
+      ],
+      "type": "object"
+    },
     "MemoriesToml": {
       "additionalProperties": false,
       "description": "Memories settings loaded from config.toml.",
@@ -1245,6 +1276,14 @@
     "RawMcpServerConfig": {
       "additionalProperties": false,
       "properties": {
+        "agent_trust": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ManagedComponentConfig"
+            }
+          ],
+          "default": null
+        },
         "args": {
           "default": null,
           "items": {
@@ -1794,6 +1833,15 @@
   },
   "description": "Base config deserialized from ~/.codex/config.toml.",
   "properties": {
+    "agent_trust": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AgentTrustConfig"
+        }
+      ],
+      "default": null,
+      "description": "Agent-trust registry settings used to verify managed components."
+    },
     "agents": {
       "allOf": [
         {

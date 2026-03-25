@@ -18,6 +18,8 @@ use serde_json::Value;
 
 use crate::AuthManager;
 use crate::CodexAuth;
+use crate::agent_trust::AgentTrustStatus;
+use crate::agent_trust::mcp_server_status;
 use crate::config::Config;
 use crate::config::types::McpServerConfig;
 use crate::config::types::McpServerTransportConfig;
@@ -175,6 +177,7 @@ fn codex_apps_mcp_server_config(config: &Config, auth: Option<&CodexAuth>) -> Mc
         enabled_tools: None,
         disabled_tools: None,
         scopes: None,
+        agent_trust: None,
         oauth_resource: None,
     }
 }
@@ -241,8 +244,20 @@ fn effective_mcp_servers(
     plugins_manager: &PluginsManager,
 ) -> HashMap<String, McpServerConfig> {
     let servers = configured_mcp_servers(config, plugins_manager);
+    let mut filtered = HashMap::with_capacity(servers.len());
+    for (name, mut server) in servers {
+        if let AgentTrustStatus::Failed(message) = mcp_server_status(config, &server) {
+            server.disabled_reason = Some(crate::config::types::McpServerDisabledReason::Unknown);
+            tracing::warn!(
+                server = name,
+                "agent trust verification failed; excluding MCP server: {message}"
+            );
+            continue;
+        }
+        filtered.insert(name, server);
+    }
     with_codex_apps_mcp(
-        servers,
+        filtered,
         config.features.apps_enabled_for_auth(auth),
         auth,
         config,

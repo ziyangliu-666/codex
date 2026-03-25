@@ -39,6 +39,27 @@ fn write_plugin(root: &Path, dir_name: &str, manifest_name: &str) {
     fs::write(plugin_root.join(".mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
 }
 
+fn write_component_manifest(root: &Path, namespace: &str, name: &str, version: &str) {
+    write_file(
+        &root.join("agents/component-manifest.json"),
+        &format!(
+            r#"{{
+  "subject": {{
+    "type": "component",
+    "namespace": "{namespace}",
+    "name": "{name}",
+    "version": "{version}"
+  }},
+  "component": {{
+    "namespace": "{namespace}",
+    "name": "{name}",
+    "version": "{version}"
+  }}
+}}"#
+        ),
+    );
+}
+
 fn plugin_config_toml(enabled: bool, plugins_feature_enabled: bool) -> String {
     let mut root = toml::map::Map::new();
 
@@ -159,6 +180,7 @@ fn load_plugins_loads_default_skills_and_mcp_servers() {
                     enabled_tools: None,
                     disabled_tools: None,
                     scopes: None,
+                    agent_trust: None,
                     oauth_resource: None,
                 },
             )]),
@@ -186,6 +208,132 @@ fn load_plugins_loads_default_skills_and_mcp_servers() {
         outcome.effective_apps(),
         vec![AppConnectorId("connector_example".to_string())]
     );
+}
+
+#[test]
+fn load_plugins_blocks_managed_plugin_when_verification_fails() {
+    let codex_home = TempDir::new().unwrap();
+    let server = std::thread::spawn(|| futures::executor::block_on(MockServer::start()))
+        .join()
+        .expect("start mock server");
+    let plugin_root = codex_home
+        .path()
+        .join("plugins/cache")
+        .join("test/sample/local");
+
+    write_file(
+        &codex_home.path().join(CONFIG_TOML_FILE),
+        &format!(
+            "{}\n\n[agent_trust]\nenabled = true\nregistry_url = \"{}\"\n",
+            plugin_config_toml(true, true),
+            server.uri(),
+        ),
+    );
+    write_file(
+        &plugin_root.join(".codex-plugin/plugin.json"),
+        r#"{"name":"sample"}"#,
+    );
+    write_file(
+        &plugin_root.join("skills/sample-search/SKILL.md"),
+        "---\nname: sample-search\ndescription: search sample data\n---\n",
+    );
+    write_component_manifest(&plugin_root, "examples", "sample", "1.0.0");
+
+    futures::executor::block_on(async {
+        Mock::given(method("GET"))
+            .and(path("/verify/examples/sample/1.0.0"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "found": true,
+                "verification": {
+                    "decision": "deny",
+                    "checks": [{ "code": "policy", "status": "failed" }]
+                }
+            })))
+            .mount(&server)
+            .await;
+    });
+
+    let outcome = load_plugins_from_config(
+        &std::fs::read_to_string(codex_home.path().join(CONFIG_TOML_FILE)).unwrap(),
+        codex_home.path(),
+    );
+    assert_eq!(outcome.effective_skill_roots(), Vec::<PathBuf>::new());
+    assert_eq!(outcome.effective_mcp_servers(), HashMap::new());
+    assert!(outcome.plugins()[0]
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("agent trust verification failed"));
+}
+
+#[tokio::test]
+async fn install_plugin_rejects_failed_agent_trust_verification() {
+    let codex_home = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let repo_root = codex_home.path().join("repo");
+    fs::create_dir_all(repo_root.join(".git")).unwrap();
+    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
+    write_file(
+        &repo_root.join(".agents/plugins/marketplace.json"),
+        r#"{
+  "name": "debug",
+  "plugins": [
+    {
+      "name": "sample-plugin",
+      "source": {
+        "source": "local",
+        "path": "./sample-plugin"
+      },
+      "policy": { "authentication": "ON_USE" }
+    }
+  ]
+}"#,
+    );
+    write_file(
+        &repo_root.join("sample-plugin/.codex-plugin/plugin.json"),
+        r#"{"name":"sample-plugin"}"#,
+    );
+    write_component_manifest(
+        &repo_root.join("sample-plugin"),
+        "examples",
+        "sample-plugin",
+        "1.0.0",
+    );
+    Mock::given(method("GET"))
+        .and(path("/verify/examples/sample-plugin/1.0.0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "found": true,
+            "verification": {
+                "decision": "deny",
+                "checks": [{ "code": "policy", "status": "failed" }]
+            }
+        })))
+        .mount(&server)
+        .await;
+    write_file(
+        &codex_home.path().join(CONFIG_TOML_FILE),
+        &format!(
+            "[features]\nplugins = true\n\n[agent_trust]\nenabled = true\nregistry_url = \"{}\"\n",
+            server.uri()
+        ),
+    );
+
+    let config = load_config(codex_home.path(), codex_home.path()).await;
+    let err = PluginsManager::new(codex_home.path().to_path_buf())
+        .install_plugin(
+            &config,
+            PluginInstallRequest {
+                plugin_name: "sample-plugin".to_string(),
+                marketplace_path: AbsolutePathBuf::try_from(
+                    repo_root.join(".agents/plugins/marketplace.json"),
+                )
+                .unwrap(),
+            },
+        )
+        .await
+        .expect_err("install should fail");
+
+    assert!(matches!(err, PluginInstallError::AgentTrust(_)), "{err:?}");
 }
 
 #[test]
@@ -395,6 +543,7 @@ fn load_plugins_uses_manifest_configured_component_paths() {
                 enabled_tools: None,
                 disabled_tools: None,
                 scopes: None,
+                agent_trust: None,
                 oauth_resource: None,
             },
         )])
@@ -498,6 +647,7 @@ fn load_plugins_ignores_manifest_component_paths_without_dot_slash() {
                 enabled_tools: None,
                 disabled_tools: None,
                 scopes: None,
+                agent_trust: None,
                 oauth_resource: None,
             },
         )])
@@ -645,6 +795,7 @@ fn capability_index_filters_inactive_and_zero_capability_plugins() {
         enabled_tools: None,
         disabled_tools: None,
         scopes: None,
+        agent_trust: None,
         oauth_resource: None,
     };
     let plugin = |config_name: &str, dir_name: &str, manifest_name: &str| LoadedPlugin {
@@ -823,8 +974,9 @@ async fn install_plugin_updates_config_with_relative_path_and_plugin_key() {
     )
     .unwrap();
 
+    let config = load_config(tmp.path(), tmp.path()).await;
     let result = PluginsManager::new(tmp.path().to_path_buf())
-        .install_plugin(PluginInstallRequest {
+        .install_plugin(&config, PluginInstallRequest {
             plugin_name: "sample-plugin".to_string(),
             marketplace_path: AbsolutePathBuf::try_from(
                 repo_root.join(".agents/plugins/marketplace.json"),

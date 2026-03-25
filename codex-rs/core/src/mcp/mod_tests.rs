@@ -8,6 +8,11 @@ use pretty_assertions::assert_eq;
 use std::fs;
 use std::path::Path;
 use toml::Value;
+use wiremock::Mock;
+use wiremock::MockServer;
+use wiremock::ResponseTemplate;
+use wiremock::matchers::method;
+use wiremock::matchers::path as mock_path;
 
 fn write_file(path: &Path, contents: &str) {
     fs::create_dir_all(path.parent().expect("file should have a parent")).unwrap();
@@ -234,6 +239,7 @@ async fn effective_mcp_servers_include_plugins_without_overriding_user_config() 
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     );
@@ -260,4 +266,66 @@ async fn effective_mcp_servers_include_plugins_without_overriding_user_config() 
         }
         other => panic!("expected streamable http transport, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn effective_mcp_servers_filters_failed_managed_servers() {
+    let codex_home = tempfile::tempdir().expect("tempdir");
+    let server = MockServer::start().await;
+    let manifest_path = codex_home.path().join("component-manifest.json");
+    write_file(
+        &manifest_path,
+        r#"{
+  "subject": {
+    "type": "component",
+    "namespace": "examples",
+    "name": "docs",
+    "version": "1.0.0"
+  },
+  "component": {
+    "namespace": "examples",
+    "name": "docs",
+    "version": "1.0.0"
+  }
+}"#,
+    );
+    Mock::given(method("GET"))
+        .and(mock_path("/verify/examples/docs/1.0.0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "found": true,
+            "verification": {
+                "decision": "deny",
+                "checks": [{ "code": "policy", "status": "failed" }]
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    write_file(
+        &codex_home.path().join(CONFIG_TOML_FILE),
+        &format!(
+            r#"[agent_trust]
+enabled = true
+registry_url = "{registry_url}"
+
+[mcp_servers.docs]
+command = "echo"
+
+[mcp_servers.docs.agent_trust]
+manifest_path = "{manifest_path}"
+"#,
+            registry_url = server.uri(),
+            manifest_path = manifest_path.display(),
+        ),
+    );
+
+    let config = ConfigBuilder::default()
+        .codex_home(codex_home.path().to_path_buf())
+        .build()
+        .await
+        .expect("config should load");
+    let mcp_manager = McpManager::new(Arc::new(PluginsManager::new(config.codex_home.clone())));
+
+    let effective = mcp_manager.effective_servers(&config, None);
+    assert!(!effective.contains_key("docs"));
 }

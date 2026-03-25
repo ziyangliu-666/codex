@@ -24,6 +24,9 @@ use super::store::PluginInstallResult as StorePluginInstallResult;
 use super::store::PluginStore;
 use super::store::PluginStoreError;
 use super::sync_openai_plugins_repo;
+use crate::agent_trust::AgentTrustStatus;
+use crate::agent_trust::agent_trust_config_from_stack;
+use crate::agent_trust::plugin_status;
 use crate::analytics_client::AnalyticsEventsClient;
 use crate::auth::CodexAuth;
 use crate::config::Config;
@@ -466,7 +469,11 @@ impl PluginsManager {
             return outcome;
         }
 
-        let outcome = load_plugins_from_layer_stack(config_layer_stack, &self.store);
+        let outcome = load_plugins_from_layer_stack(
+            config_layer_stack,
+            &self.store,
+            &agent_trust_config_from_stack(config_layer_stack),
+        );
         log_plugin_load_errors(&outcome);
         let mut cache = match self.cache_by_cwd.write() {
             Ok(cache) => cache,
@@ -493,10 +500,11 @@ impl PluginsManager {
 
     pub async fn install_plugin(
         &self,
+        config: &Config,
         request: PluginInstallRequest,
     ) -> Result<PluginInstallOutcome, PluginInstallError> {
         let resolved = resolve_marketplace_plugin(&request.marketplace_path, &request.plugin_name)?;
-        self.install_resolved_plugin(resolved).await
+        self.install_resolved_plugin(resolved, &config.agent_trust).await
     }
 
     pub async fn install_plugin_with_remote_sync(
@@ -513,12 +521,13 @@ impl PluginsManager {
         enable_remote_plugin(config, auth, &plugin_id)
             .await
             .map_err(PluginInstallError::from)?;
-        self.install_resolved_plugin(resolved).await
+        self.install_resolved_plugin(resolved, &config.agent_trust).await
     }
 
     async fn install_resolved_plugin(
         &self,
         resolved: ResolvedMarketplacePlugin,
+        agent_trust: &crate::config::types::AgentTrustConfig,
     ) -> Result<PluginInstallOutcome, PluginInstallError> {
         let auth_policy = resolved.auth_policy;
         let plugin_version =
@@ -543,6 +552,28 @@ impl PluginsManager {
         })
         .await
         .map_err(PluginInstallError::join)??;
+
+        if agent_trust.enabled {
+            let loaded_plugin = LoadedPlugin {
+                config_name: result.plugin_id.as_key(),
+                manifest_name: None,
+                manifest_description: None,
+                root: result.installed_path.clone(),
+                enabled: true,
+                skill_roots: Vec::new(),
+                mcp_servers: HashMap::new(),
+                apps: Vec::new(),
+                error: None,
+            };
+            if let AgentTrustStatus::Failed(message) = plugin_status(agent_trust, &loaded_plugin) {
+                let store = self.store.clone();
+                let plugin_id = result.plugin_id.clone();
+                tokio::task::spawn_blocking(move || store.uninstall(&plugin_id))
+                    .await
+                    .map_err(PluginInstallError::join)??;
+                return Err(PluginInstallError::AgentTrust(message));
+            }
+        }
 
         ConfigService::new_with_defaults(self.codex_home.clone())
             .write_value(ConfigValueWriteParams {
@@ -1066,6 +1097,9 @@ pub enum PluginInstallError {
     #[error("{0}")]
     Config(#[from] ConfigServiceError),
 
+    #[error("agent trust verification failed: {0}")]
+    AgentTrust(String),
+
     #[error("failed to join plugin install task: {0}")]
     Join(#[from] tokio::task::JoinError),
 }
@@ -1173,6 +1207,7 @@ struct PluginAppConfig {
 pub(crate) fn load_plugins_from_layer_stack(
     config_layer_stack: &ConfigLayerStack,
     store: &PluginStore,
+    agent_trust: &crate::config::types::AgentTrustConfig,
 ) -> PluginLoadOutcome {
     let mut configured_plugins: Vec<_> = configured_plugins_from_stack(config_layer_stack)
         .into_iter()
@@ -1182,7 +1217,7 @@ pub(crate) fn load_plugins_from_layer_stack(
     let mut plugins = Vec::with_capacity(configured_plugins.len());
     let mut seen_mcp_server_names = HashMap::<String, String>::new();
     for (configured_name, plugin) in configured_plugins {
-        let loaded_plugin = load_plugin(configured_name.clone(), &plugin, store);
+        let loaded_plugin = load_plugin(configured_name.clone(), &plugin, store, agent_trust);
         for name in loaded_plugin.mcp_servers.keys() {
             if let Some(previous_plugin) =
                 seen_mcp_server_names.insert(name.clone(), configured_name.clone())
@@ -1309,7 +1344,12 @@ fn configured_plugins_from_stack(
     }
 }
 
-fn load_plugin(config_name: String, plugin: &PluginConfig, store: &PluginStore) -> LoadedPlugin {
+fn load_plugin(
+    config_name: String,
+    plugin: &PluginConfig,
+    store: &PluginStore,
+    agent_trust: &crate::config::types::AgentTrustConfig,
+) -> LoadedPlugin {
     let plugin_root = PluginId::parse(&config_name).map(|plugin_id| {
         store
             .active_plugin_root(&plugin_id)
@@ -1373,6 +1413,10 @@ fn load_plugin(config_name: String, plugin: &PluginConfig, store: &PluginStore) 
     }
     loaded_plugin.mcp_servers = mcp_servers;
     loaded_plugin.apps = load_plugin_apps(plugin_root.as_path());
+    if let AgentTrustStatus::Failed(message) = plugin_status(agent_trust, &loaded_plugin) {
+        loaded_plugin.error = Some(format!("agent trust verification failed: {message}"));
+        return loaded_plugin;
+    }
     loaded_plugin
 }
 

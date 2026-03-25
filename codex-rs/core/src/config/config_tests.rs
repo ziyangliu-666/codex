@@ -2,6 +2,7 @@ use crate::config::edit::ConfigEdit;
 use crate::config::edit::ConfigEditsBuilder;
 use crate::config::edit::apply_blocking;
 use crate::config::types::ApprovalsReviewer;
+use crate::config::types::AgentTrustConfig;
 use crate::config::types::BundledSkillsConfig;
 use crate::config::types::FeedbackConfigToml;
 use crate::config::types::HistoryPersistence;
@@ -52,6 +53,7 @@ fn stdio_mcp(command: &str) -> McpServerConfig {
         enabled_tools: None,
         disabled_tools: None,
         scopes: None,
+        agent_trust: None,
         oauth_resource: None,
     }
 }
@@ -72,6 +74,7 @@ fn http_mcp(url: &str) -> McpServerConfig {
         enabled_tools: None,
         disabled_tools: None,
         scopes: None,
+        agent_trust: None,
         oauth_resource: None,
     }
 }
@@ -1831,6 +1834,7 @@ async fn replace_mcp_servers_round_trips_entries() -> anyhow::Result<()> {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     );
@@ -1938,6 +1942,36 @@ startup_timeout_ms = 2500
 }
 
 #[tokio::test]
+async fn load_global_mcp_servers_resolves_agent_trust_manifest_path() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let manifests_dir = codex_home.path().join("manifests");
+    std::fs::create_dir_all(&manifests_dir)?;
+    std::fs::write(manifests_dir.join("component-manifest.json"), "{}")?;
+
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        r#"
+[mcp_servers.docs]
+command = "echo"
+
+[mcp_servers.docs.agent_trust]
+manifest_path = "./manifests/component-manifest.json"
+"#,
+    )?;
+
+    let servers = load_global_mcp_servers(codex_home.path()).await?;
+    let docs = servers.get("docs").expect("docs entry");
+    assert_eq!(
+        docs.agent_trust
+            .as_ref()
+            .map(|managed| managed.manifest_path.as_path()),
+        Some(manifests_dir.join("component-manifest.json").as_path())
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn load_global_mcp_servers_rejects_inline_bearer_token() -> anyhow::Result<()> {
     let codex_home = TempDir::new()?;
     let config_path = codex_home.path().join(CONFIG_TOML_FILE);
@@ -1987,6 +2021,7 @@ async fn replace_mcp_servers_serializes_env_sorted() -> anyhow::Result<()> {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -2059,6 +2094,7 @@ async fn replace_mcp_servers_serializes_env_vars() -> anyhow::Result<()> {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -2111,6 +2147,7 @@ async fn replace_mcp_servers_serializes_cwd() -> anyhow::Result<()> {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -2161,6 +2198,7 @@ async fn replace_mcp_servers_streamable_http_serializes_bearer_token() -> anyhow
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -2227,6 +2265,7 @@ async fn replace_mcp_servers_streamable_http_serializes_custom_headers() -> anyh
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -2305,6 +2344,7 @@ async fn replace_mcp_servers_streamable_http_removes_optional_sections() -> anyh
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -2336,6 +2376,7 @@ async fn replace_mcp_servers_streamable_http_removes_optional_sections() -> anyh
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     );
@@ -2402,6 +2443,7 @@ async fn replace_mcp_servers_streamable_http_isolates_headers_between_servers() 
                 enabled_tools: None,
                 disabled_tools: None,
                 scopes: None,
+                agent_trust: None,
                 oauth_resource: None,
             },
         ),
@@ -2423,6 +2465,7 @@ async fn replace_mcp_servers_streamable_http_isolates_headers_between_servers() 
                 enabled_tools: None,
                 disabled_tools: None,
                 scopes: None,
+                agent_trust: None,
                 oauth_resource: None,
             },
         ),
@@ -2507,6 +2550,7 @@ async fn replace_mcp_servers_serializes_disabled_flag() -> anyhow::Result<()> {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -2553,6 +2597,7 @@ async fn replace_mcp_servers_serializes_required_flag() -> anyhow::Result<()> {
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -2599,6 +2644,7 @@ async fn replace_mcp_servers_serializes_tool_filters() -> anyhow::Result<()> {
             enabled_tools: Some(vec!["allowed".to_string()]),
             disabled_tools: Some(vec!["blocked".to_string()]),
             scopes: None,
+            agent_trust: None,
             oauth_resource: None,
         },
     )]);
@@ -2649,6 +2695,7 @@ async fn replace_mcp_servers_streamable_http_serializes_oauth_resource() -> anyh
             enabled_tools: None,
             disabled_tools: None,
             scopes: None,
+            agent_trust: None,
             oauth_resource: Some("https://resource.example.com".to_string()),
         },
     )]);
@@ -4275,6 +4322,7 @@ fn test_precedence_fixture_with_o3_profile() -> std::io::Result<()> {
             cwd: fixture.cwd(),
             cli_auth_credentials_store_mode: Default::default(),
             mcp_servers: Constrained::allow_any(HashMap::new()),
+            agent_trust: AgentTrustConfig::default(),
             mcp_oauth_credentials_store_mode: Default::default(),
             mcp_oauth_callback_port: None,
             mcp_oauth_callback_url: None,
@@ -4416,6 +4464,7 @@ fn test_precedence_fixture_with_gpt3_profile() -> std::io::Result<()> {
         cwd: fixture.cwd(),
         cli_auth_credentials_store_mode: Default::default(),
         mcp_servers: Constrained::allow_any(HashMap::new()),
+        agent_trust: AgentTrustConfig::default(),
         mcp_oauth_credentials_store_mode: Default::default(),
         mcp_oauth_callback_port: None,
         mcp_oauth_callback_url: None,
@@ -4555,6 +4604,7 @@ fn test_precedence_fixture_with_zdr_profile() -> std::io::Result<()> {
         cwd: fixture.cwd(),
         cli_auth_credentials_store_mode: Default::default(),
         mcp_servers: Constrained::allow_any(HashMap::new()),
+        agent_trust: AgentTrustConfig::default(),
         mcp_oauth_credentials_store_mode: Default::default(),
         mcp_oauth_callback_port: None,
         mcp_oauth_callback_url: None,
@@ -4680,6 +4730,7 @@ fn test_precedence_fixture_with_gpt5_profile() -> std::io::Result<()> {
         cwd: fixture.cwd(),
         cli_auth_credentials_store_mode: Default::default(),
         mcp_servers: Constrained::allow_any(HashMap::new()),
+        agent_trust: AgentTrustConfig::default(),
         mcp_oauth_credentials_store_mode: Default::default(),
         mcp_oauth_callback_port: None,
         mcp_oauth_callback_url: None,

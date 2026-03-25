@@ -24,12 +24,48 @@ use serde::Deserializer;
 use serde::Serialize;
 use serde::de::Error as SerdeError;
 
+pub const DEFAULT_AGENT_TRUST_REQUEST_TIMEOUT_SEC: f64 = 10.0;
 pub const DEFAULT_OTEL_ENVIRONMENT: &str = "dev";
 pub const DEFAULT_MEMORIES_MAX_ROLLOUTS_PER_STARTUP: usize = 16;
 pub const DEFAULT_MEMORIES_MAX_ROLLOUT_AGE_DAYS: i64 = 30;
 pub const DEFAULT_MEMORIES_MIN_ROLLOUT_IDLE_HOURS: i64 = 6;
 pub const DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION: usize = 256;
 pub const DEFAULT_MEMORIES_MAX_UNUSED_DAYS: i64 = 30;
+
+fn default_agent_trust_registry_url() -> String {
+    crate::agent_trust::DEFAULT_REGISTRY_URL.to_string()
+}
+
+fn default_agent_trust_request_timeout_sec() -> f64 {
+    DEFAULT_AGENT_TRUST_REQUEST_TIMEOUT_SEC
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct AgentTrustConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_agent_trust_registry_url")]
+    pub registry_url: String,
+    #[serde(default = "default_agent_trust_request_timeout_sec")]
+    pub request_timeout_sec: f64,
+}
+
+impl Default for AgentTrustConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            registry_url: default_agent_trust_registry_url(),
+            request_timeout_sec: default_agent_trust_request_timeout_sec(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ManagedComponentConfig {
+    pub manifest_path: AbsolutePathBuf,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -105,6 +141,10 @@ pub struct McpServerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
 
+    /// Agent-trust metadata for this managed MCP component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_trust: Option<ManagedComponentConfig>,
+
     /// Optional OAuth resource parameter to include during MCP login (RFC 8707).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_resource: Option<String>,
@@ -153,6 +193,8 @@ pub(crate) struct RawMcpServerConfig {
     #[serde(default)]
     pub scopes: Option<Vec<String>>,
     #[serde(default)]
+    pub agent_trust: Option<ManagedComponentConfig>,
+    #[serde(default)]
     pub oauth_resource: Option<String>,
 }
 
@@ -177,6 +219,7 @@ impl<'de> Deserialize<'de> for McpServerConfig {
         let enabled_tools = raw.enabled_tools.clone();
         let disabled_tools = raw.disabled_tools.clone();
         let scopes = raw.scopes.clone();
+        let agent_trust = raw.agent_trust.clone();
         let oauth_resource = raw.oauth_resource.clone();
 
         fn throw_if_set<E, T>(transport: &str, field: &str, value: Option<&T>) -> Result<(), E>
@@ -235,6 +278,7 @@ impl<'de> Deserialize<'de> for McpServerConfig {
             enabled_tools,
             disabled_tools,
             scopes,
+            agent_trust,
             oauth_resource,
         })
     }

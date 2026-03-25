@@ -108,6 +108,8 @@ async fn list_and_get_render_expected_output() -> Result<()> {
             },
             "startup_timeout_sec": null,
             "tool_timeout_sec": null,
+            "agent_trust_status": "unmanaged",
+            "agent_trust_message": null,
             "auth_status": "unsupported"
           }
         ]

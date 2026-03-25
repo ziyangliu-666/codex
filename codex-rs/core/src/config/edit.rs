@@ -221,6 +221,12 @@ mod document_helpers {
         {
             entry["scopes"] = array_from_iter(scopes.iter().cloned());
         }
+        if let Some(agent_trust) = &config.agent_trust {
+            let mut table = TomlTable::new();
+            table.set_implicit(false);
+            table["manifest_path"] = value(agent_trust.manifest_path.to_string_lossy().to_string());
+            entry["agent_trust"] = TomlItem::Table(table);
+        }
         if let Some(resource) = &config.oauth_resource
             && !resource.is_empty()
         {

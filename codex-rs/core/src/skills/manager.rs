@@ -12,6 +12,8 @@ use toml::Value as TomlValue;
 use tracing::info;
 use tracing::warn;
 
+use crate::agent_trust::AgentTrustStatus;
+use crate::agent_trust::skill_status;
 use crate::config::Config;
 use crate::config::types::SkillsConfig;
 use crate::config_loader::CloudRequirementsLoader;
@@ -69,8 +71,11 @@ impl SkillsManager {
             return outcome;
         }
 
-        let outcome =
-            finalize_skill_outcome(load_skills_from_roots(roots), &config.config_layer_stack);
+        let outcome = finalize_skill_outcome(
+            load_skills_from_roots(roots),
+            &config.config_layer_stack,
+            &config.agent_trust,
+        );
         let mut cache = self
             .cache_by_config
             .write()
@@ -168,7 +173,11 @@ impl SkillsManager {
                 }),
         );
         let outcome = load_skills_from_roots(roots);
-        let outcome = finalize_skill_outcome(outcome, &config_layer_stack);
+        let outcome = finalize_skill_outcome(
+            outcome,
+            &config_layer_stack,
+            &crate::agent_trust::agent_trust_config_from_stack(&config_layer_stack),
+        );
         let mut cache = self
             .cache_by_cwd
             .write()
@@ -313,7 +322,32 @@ fn config_skills_cache_key(
 fn finalize_skill_outcome(
     mut outcome: SkillLoadOutcome,
     config_layer_stack: &crate::config_loader::ConfigLayerStack,
+    agent_trust: &crate::config::types::AgentTrustConfig,
 ) -> SkillLoadOutcome {
+    if agent_trust.enabled {
+        let mut retained = Vec::with_capacity(outcome.skills.len());
+        for skill in outcome.skills {
+            match skill_status(agent_trust, &skill) {
+                AgentTrustStatus::Failed(message) => {
+                    outcome.errors.push(crate::skills::model::SkillError {
+                        path: skill.path_to_skills_md.clone(),
+                        message: format!("agent trust verification failed: {message}"),
+                    });
+                }
+                AgentTrustStatus::Warning(message) => {
+                    warn!(
+                        skill = %skill.path_to_skills_md.display(),
+                        "agent trust verification warned: {message}"
+                    );
+                    retained.push(skill);
+                }
+                AgentTrustStatus::Unmanaged | AgentTrustStatus::Verified => {
+                    retained.push(skill);
+                }
+            }
+        }
+        outcome.skills = retained;
+    }
     outcome.disabled_paths = disabled_paths_from_stack(config_layer_stack);
     let (by_scripts_dir, by_doc_path) =
         build_implicit_skill_path_indexes(outcome.allowed_skills_for_implicit_invocation());
