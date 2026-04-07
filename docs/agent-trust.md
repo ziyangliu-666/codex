@@ -9,7 +9,11 @@ Managed components are verified against an Agent Trust registry before Codex ena
 - Default registry: `https://agent-trust-registry.fly.dev`
 - Override: `[agent_trust].registry_url` in `~/.codex/config.toml`
 
-This integration trusts the registry's live HTTPS response. It does not pin the server public key and does not verify `serverEnvelope` locally.
+When the registry returns a `TrustCertificate` in the `/verify` response, Codex
+verifies its `serverEnvelope` locally as a DSSE Ed25519 signature against a
+pinned registry public key (see [Server identity & DSSE verification](#server-identity--dsse-verification)
+below). If the registry omits the certificate (legacy/stub deployments) Codex
+falls back to trusting the live `/verify` decision alone.
 
 ## Configuration
 
@@ -71,6 +75,36 @@ Managed components fail closed. Unmanaged components keep existing Codex behavio
 - MCP servers: verified on `mcp add` when a manifest is provided, and verified again before startup/load
 - Plugins: verified during install and verified again before payload load
 - Standalone skills: verified when discovered/loaded
+
+## Server identity & DSSE verification
+
+When the registry returns `certificate.serverEnvelope` in a `/verify` response,
+Codex performs additional offline-style checks before accepting the component:
+
+1. Fetch `GET /identity` to obtain the registry's `publicKeyPem`.
+2. Trust-on-first-use (TOFU): if no key is pinned yet, persist the fetched key
+   to `<CODEX_HOME>/agent-trust/registry-key.pem`. On subsequent verifications,
+   compare the freshly-fetched key against the pinned one and fail if they
+   differ.
+3. Reconstruct the DSSE pre-authentication encoding from
+   `serverEnvelope.payloadType` and the base64url-decoded `payload`, then
+   Ed25519-verify each entry in `serverEnvelope.signatures` against the pinned
+   key. At least one signature must verify.
+4. Decode the signed payload and confirm:
+   - `subject.{namespace,name,version}` matches the component being verified;
+   - `signedManifest.objectDigest.value` matches the SHA-256 of the local
+     canonical manifest (the same digest sent in the `?digest=` query).
+
+Any failure in steps 1–4 surfaces as an `AgentTrustStatus::Failed` and blocks
+component loading. The pin directory can be overridden for tests via the
+`CODEX_AGENT_TRUST_PIN_DIR` environment variable.
+
+What is still **not** implemented in this branch:
+
+- Transparency-log inclusion-proof verification for the `publicationProofs`
+  bundle (Spec §6 trust-anchor binding layer).
+- Periodic background revocation re-check while a verified component remains
+  loaded.
 
 ## User-visible status
 
